@@ -63,6 +63,7 @@ nav:
       - Storage (eventstore-core and eventstore-postgres): module-guides/storage.md
       - Snapshotting: module-guides/snapshotting.md
       - Axon Integration: module-guides/axon-integration.md
+      - Projections and Queries: module-guides/projections-and-queries.md
       - Spring Boot Starter and Scaling: module-guides/spring-boot-starter-and-scaling.md
       - Scheduling Events: module-guides/scheduling-events.md
       - Sagas with Conductor: module-guides/sagas-with-conductor.md

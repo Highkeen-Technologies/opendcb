@@ -15,7 +15,10 @@
  */
 package com.highkeen.opendcb.routing.axon.springboot;
 
+import com.highkeen.opendcb.integrations.axon.JdbcTransactionManager;
 import org.axonframework.messaging.core.unitofwork.ProcessingContext;
+import org.axonframework.messaging.core.unitofwork.transaction.NoTransactionManager;
+import org.axonframework.messaging.core.unitofwork.transaction.TransactionManager;
 import org.axonframework.messaging.eventhandling.processing.streaming.segmenting.Segment;
 import org.axonframework.messaging.eventhandling.processing.streaming.token.TrackingToken;
 import org.axonframework.messaging.eventhandling.processing.streaming.token.store.TokenStore;
@@ -41,7 +44,8 @@ import static org.assertj.core.api.Assertions.assertThat;
 class OpenDcbTokenStoreAutoConfigurationTest {
 
     private final ApplicationContextRunner contextRunner = new ApplicationContextRunner()
-            .withConfiguration(AutoConfigurations.of(OpenDcbTokenStoreAutoConfiguration.class));
+            .withConfiguration(AutoConfigurations.of(
+                    OpenDcbTokenStoreAutoConfiguration.class, OpenDcbTransactionManagerAutoConfiguration.class));
 
     @Test
     void tokenStoreBeanCreatedWhenExactlyOneDataSourceBeanPresent() {
@@ -90,6 +94,23 @@ class OpenDcbTokenStoreAutoConfigurationTest {
             assertThat(context.getStartupFailure()).isNull();
             assertThat(context).doesNotHaveBean(TokenStore.class);
         });
+    }
+
+    @Test
+    void transactionManagerBeanAccompaniesTheTokenStore() {
+        contextRunner
+                .withBean("dataSource", DataSource.class, () -> h2DataSource("transaction-manager"))
+                .run(context -> assertThat(context.getBean(TransactionManager.class))
+                        .isInstanceOf(JdbcTransactionManager.class));
+    }
+
+    @Test
+    void backsOffWhenTransactionManagerBeanAlreadyExists() {
+        contextRunner
+                .withBean("dataSource", DataSource.class, () -> h2DataSource("backs-off-transaction-manager"))
+                .withBean(TransactionManager.class, NoTransactionManager::instance)
+                .run(context -> assertThat(context.getBean(TransactionManager.class))
+                        .isSameAs(NoTransactionManager.instance()));
     }
 
     private static boolean tokenTableExists(DataSource dataSource) throws Exception {

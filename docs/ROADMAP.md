@@ -69,7 +69,7 @@ opendcb/
 │   │   Testcontainers instance — that integration gap is closed. Payload
 │   │   (de)serialization uses Axon's real Converter SPI (JacksonConverter)
 │   │   rather than an ad-hoc ObjectMapper; no upcaster is applied, since
-│   │   Axon 5.1.2 has no released upcaster SPI to wire up (see the open
+│   │   Axon's is commercially licensed (see the open
 │   │   questions section below).
 │   │   Depends on: eventstore-core, org.axonframework.
 │   │
@@ -652,13 +652,13 @@ opendcb/
 │   dependency) rather than Axon's Spring-aware GeneralConverter, since the
 │   Spring-specific converter/connection-provider classes live in Axon's
 │   own extensions/spring modules, off-limits per this module's dependency
-│   rules. Schema creation uses GenericTokenTableFactory rather than
-│   PostgresTokenTableFactory — a deliberate tradeoff, not an oversight:
-│   the resolved DataSource may not even be the event store's own database
-│   (the primary-DataSource fallback path), so the "compatible with most
-│   databases" factory is the safer default; a Postgres-specific factory
-│   (bytea token column instead of BLOB) remains a possible future
-│   optimization once/if a provider-aware variant is worth the complexity.
+│   rules. Schema creation picks PostgresTokenTableFactory or
+│   GenericTokenTableFactory by the database connected to: the generic one
+│   declares a BLOB column, a type PostgreSQL does not have. Tokens are kept
+│   in the event store's database, except when Axon's own Spring extension
+│   supplies the transaction manager: the token store then runs on the
+│   application's database, so its table is created there. A
+│   JdbcTransactionManager bean is published when nothing else provides one.
 │   Verified beyond bean-wiring: a dedicated cross-JVM test constructs two
 │   independent JdbcTokenStore instances (distinct nodeId each, standing in
 │   for two JVMs) against one shared H2 database — the second instance's
@@ -1209,7 +1209,7 @@ events).
      fails the run immediately with `::error::` if it doesn't match, rather
      than letting a malformed tag silently reach `mvn deploy`.
   3. A workflow-level `AXON_VERSION_QUALIFIER` constant near the top of
-     `release.yml` (currently `axon5.1`) is appended to the resolved version
+     `release.yml` (currently `axon5.4`) is appended to the resolved version
      to build `opendcb-axon.version` (e.g. `1.2.3-axon5.1`). This constant is
      bumped manually and deliberately only when the project upgrades to a new
      Axon Framework release — it is never derived from the release tag/
@@ -1311,8 +1311,20 @@ events).
 - **Schema evolution:** RESOLVED (partially) — `integrations/eventstore-axon`
   now uses Axon's real `Converter` SPI (`JacksonConverter`) for payload
   (de)serialization instead of an ad-hoc `ObjectMapper`. Upcasting remains
-  unresolved and blocked: Axon Framework 5.1.2 ships no released upcaster/
-  `IntermediateEventRepresentation` SPI — the only such code lives in its
-  own unreleased `axon-todo` module, explicitly documented by Axon's
-  maintainers as "not to be released code." Revisit once Axon ships a real,
-  released transformation/upcaster mechanism.
+  unsupported: Axon released it in 5.2 as "event transformation", but only in
+  the commercially licensed `io.axoniq.framework`, which this project must not
+  depend on. `org.axonframework` has no SPI for it as of 5.4.3. If schema
+  evolution beyond what the `Converter` absorbs becomes necessary, it would
+  have to be OpenDCB's own, like `opendcb-data-protection`.
+- **Axon version:** 5.4.3 (`axon5.4` qualifier) as of 2026-12-30, upgraded
+  from 5.1.2. Module entries above that mention 5.1.2 record what was verified
+  at the time they were written.
+- **Projections and queries:** RESOLVED — tested end-to-end against real
+  PostgreSQL, in plain Java (`bootstrap-axon-postgres`'s
+  `ProjectionAndQueryEndToEndTest`) and Spring Boot
+  (`opendcb-axon-spring-boot-starter`'s `SpringBootProjectionEndToEndTest`).
+  Doing so for the first time surfaced that processors noticed new events only
+  after seconds, and that the token store never worked with a real processor
+  outside Spring: earlier tests passed it a null `ProcessingContext`, which no
+  processor does. Still open: subscription query updates do not cross JVMs,
+  as Axon's distributed query bus is commercial.

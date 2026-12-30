@@ -10,6 +10,7 @@ directly from `OpenDcbProperties` (`opendcb-axon-spring-boot-starter`) and
 |---|---|---|
 | `opendcb.eventstore.provider` | `postgres` | Which storage provider to wire up. |
 | `opendcb.eventstore.autoCreateSchema` | `true` | Create the `events`/`event_tags` tables on startup if they don't exist. |
+| `opendcb.eventstore.pollInterval` | `100ms` | How often to check for events appended by other application instances while event processors are running. Events appended by the same instance are noticed immediately regardless. |
 | `opendcb.eventstore.datasource.url` | *(none)* | JDBC URL for a dedicated event store database. If unset, falls back to your app's primary `DataSource`. |
 | `opendcb.eventstore.datasource.username` | *(none)* | Username for the dedicated event store `DataSource`. |
 | `opendcb.eventstore.datasource.password` | *(none)* | Password for the dedicated event store `DataSource`. |
@@ -21,6 +22,11 @@ entirely — no `EventStorageEngine` bean is created. If you supply your own
 `EventStorageEngine` bean, the starter also backs off automatically,
 without attempting to build any `DataSource`.
 
+The event store's `DataSource` is published as a bean named
+`openDcbEventStoreDataSource`. It is not a default candidate for injection,
+so injecting a plain `DataSource` always gives you your application's own.
+Add `@Qualifier("openDcbEventStoreDataSource")` to get the event store's.
+
 ## opendcb.routing.* — opendcb-axon-spring-boot-routing
 
 | Property | Default | Description |
@@ -30,7 +36,10 @@ without attempting to build any `DataSource`.
 This is the only property this module defines. It resolves its
 `DataSource` by looking up a bean named `openDcbEventStoreDataSource`
 (built by the starter above), falling back to your application's primary
-`DataSource` with a logged `INFO` message if that bean isn't found.
+`DataSource` with a logged `INFO` message if that bean isn't found. With
+Axon's own Spring Boot starter present, it uses your application's
+`DataSource` right away — see
+[Spring Boot Starter and Scaling](../module-guides/spring-boot-starter-and-scaling.md).
 
 ## Data protection: not Spring Boot properties
 

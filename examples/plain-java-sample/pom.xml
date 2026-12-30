@@ -41,6 +41,7 @@
 
     <properties>
         <postgresql.version>42.7.4</postgresql.version>
+        <reactor.version>3.8.7</reactor.version>
         <exec-maven-plugin.version>3.5.0</exec-maven-plugin.version>
     </properties>
 
@@ -54,6 +55,12 @@
             <groupId>org.postgresql</groupId>
             <artifactId>postgresql</artifactId>
             <version>${postgresql.version}</version>
+        </dependency>
+        <!-- Optional in axon-messaging, and needed to consume a subscription query as a Flux. -->
+        <dependency>
+            <groupId>io.projectreactor</groupId>
+            <artifactId>reactor-core</artifactId>
+            <version>${reactor.version}</version>
         </dependency>
     </dependencies>
 

@@ -114,10 +114,9 @@ consuming side and a test proving redelivery-safe idempotency.
 
 ## Known limitations
 
-- **No event upcasting.** Axon Framework 5.1.2 ships no released
-  upcaster/`IntermediateEventRepresentation` SPI to wire up — the only such
-  code lives in Axon's own unreleased, explicitly "not to be released"
-  module. `integrations/eventstore-axon` documents this as a deliberate
+- **No event upcasting.** Axon offers event transformation only in its
+  commercially licensed framework (as of 5.4); `org.axonframework` itself
+  has no SPI to wire up. `integrations/eventstore-axon` documents this as a deliberate
   simplification, not an oversight; see the open question in
   [docs/ROADMAP.md](docs/ROADMAP.md#open-questions-worth-deciding-before-writing-more-code).
 - **`eventstore-mysql` and `eventstore-mongo` are design templates only.**

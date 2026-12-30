@@ -38,7 +38,7 @@ env:
   # docs/ROADMAP.md's "Versioning" section) — a plain 1.2.3 release tag says
   # nothing about which Axon Framework version the Axon-coupled modules were
   # built against.
-  AXON_VERSION_QUALIFIER: axon5.1
+  AXON_VERSION_QUALIFIER: axon5.4
 
 jobs:
   publish:

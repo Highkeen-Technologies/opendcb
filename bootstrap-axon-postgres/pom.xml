@@ -54,6 +54,7 @@
         <maven.deploy.skip>false</maven.deploy.skip>
         <postgresql.version>42.7.4</postgresql.version>
         <testcontainers.version>1.21.4</testcontainers.version>
+        <reactor.version>3.8.7</reactor.version>
     </properties>
 
     <dependencies>
@@ -94,6 +95,13 @@
             <groupId>org.testcontainers</groupId>
             <artifactId>junit-jupiter</artifactId>
             <version>${testcontainers.version}</version>
+            <scope>test</scope>
+        </dependency>
+        <!-- Optional in axon-messaging, and needed to consume a subscription query as a Flux. -->
+        <dependency>
+            <groupId>io.projectreactor</groupId>
+            <artifactId>reactor-core</artifactId>
+            <version>${reactor.version}</version>
             <scope>test</scope>
         </dependency>
     </dependencies>

@@ -23,13 +23,21 @@ import org.axonframework.eventsourcing.eventstore.EventStorageEngine;
 import org.axonframework.messaging.commandhandling.configuration.CommandHandlingModule;
 import org.axonframework.messaging.commandhandling.gateway.CommandGateway;
 import org.axonframework.messaging.core.unitofwork.UnitOfWorkFactory;
+import org.axonframework.messaging.core.unitofwork.transaction.TransactionManager;
+import org.axonframework.messaging.eventhandling.configuration.EventProcessorModule;
+import org.axonframework.messaging.eventhandling.processing.streaming.token.store.TokenStore;
+import org.axonframework.messaging.queryhandling.configuration.QueryHandlingModule;
+import org.axonframework.messaging.queryhandling.gateway.QueryGateway;
 import org.axonframework.modelling.StateManager;
 import org.axonframework.modelling.repository.ManagedEntity;
 import org.postgresql.ds.PGSimpleDataSource;
+import reactor.core.publisher.Flux;
 
 import javax.sql.DataSource;
 import java.math.BigDecimal;
 import java.util.UUID;
+import java.util.concurrent.CompletableFuture;
+import java.util.concurrent.TimeUnit;
 
 /**
  * Standalone Java application with no Spring dependency anywhere in its classpath — proves OpenDCB works
@@ -54,9 +62,19 @@ public final class PlainJavaSampleApp {
         System.out.println();
 
         EventStorageEngine firstEngine = OpenDcbAxonPostgres.engine(dataSource);
-        AxonConfiguration firstConfiguration = accountConfigurer().registerEventStorageEngine(c -> firstEngine).start();
+        AxonConfiguration firstConfiguration = accountConfigurer(dataSource).registerEventStorageEngine(c -> firstEngine).start();
         try {
             CommandGateway commandGateway = firstConfiguration.getComponent(CommandGateway.class);
+            QueryGateway queryGateway = firstConfiguration.getComponent(QueryGateway.class);
+
+            // The read model is updated shortly after a command returns, not before. A subscription query,
+            // opened up front, reports every change instead of leaving us to guess when to look.
+            CompletableFuture<AccountBalance> finalBalance = Flux
+                    .from(queryGateway.subscriptionQuery(new FindAccountBalance(accountId), AccountBalance.class))
+                    .doOnNext(update -> System.out.println("  [subscription query] balance is now " + update.balance()))
+                    .filter(update -> update.balance().compareTo(new BigDecimal("150.00")) == 0)
+                    .next()
+                    .toFuture();
 
             System.out.println("Dispatching OpenAccount(" + accountId + ", \"Ada Lovelace\")");
             commandGateway.sendAndWait(new OpenAccount(accountId, "Ada Lovelace"));
@@ -71,6 +89,10 @@ public final class PlainJavaSampleApp {
             AccountEntity writeSideView = load(firstConfiguration, accountId);
             System.out.println("Write-side state (same configurer that dispatched the commands):");
             System.out.println("  " + describe(writeSideView));
+            System.out.println();
+
+            System.out.println("Read-side state (from the account_balance table, via a subscription query):");
+            System.out.println("  " + finalBalance.orTimeout(30, TimeUnit.SECONDS).join());
         } finally {
             firstConfiguration.shutdown();
         }
@@ -81,11 +103,16 @@ public final class PlainJavaSampleApp {
         System.out.println();
 
         EventStorageEngine secondEngine = OpenDcbAxonPostgres.engine(dataSource, false);
-        AxonConfiguration secondConfiguration = accountConfigurer().registerEventStorageEngine(c -> secondEngine).start();
+        AxonConfiguration secondConfiguration = accountConfigurer(dataSource).registerEventStorageEngine(c -> secondEngine).start();
         try {
             AccountEntity resourcedView = load(secondConfiguration, accountId);
             System.out.println("Re-sourced state (brand-new configurer, same Postgres database):");
             System.out.println("  " + describe(resourcedView));
+
+            AccountBalance balance = secondConfiguration.getComponent(QueryGateway.class)
+                    .query(new FindAccountBalance(accountId), AccountBalance.class).join();
+            System.out.println("Read model (plain query, no events replayed):");
+            System.out.println("  " + balance);
         } finally {
             secondConfiguration.shutdown();
         }
@@ -106,14 +133,29 @@ public final class PlainJavaSampleApp {
                 account.accountId(), account.ownerName(), account.balance());
     }
 
-    private static EventSourcingConfigurer accountConfigurer() {
+    private static EventSourcingConfigurer accountConfigurer(DataSource dataSource) {
         var stateEntity = EventSourcedEntityModule.autodetected(String.class, AccountEntity.class);
         var commandHandlingModule = CommandHandlingModule.named("Account")
                 .commandHandlers()
                 .autodetectedCommandHandlingComponent(c -> new AccountCommandHandlers());
+        var projection = new AccountBalanceProjection(dataSource);
+        var eventProcessor = EventProcessorModule.pooledStreaming("account-balances")
+                .eventHandlingComponents(components -> components.autodetected("AccountBalance", c -> projection))
+                .notCustomized();
+        var queryHandlingModule = QueryHandlingModule.named("AccountBalance")
+                .queryHandlers()
+                .autodetectedQueryHandlingComponent(c -> projection)
+                .build();
         return EventSourcingConfigurer.create()
                 .registerEntity(stateEntity)
-                .registerCommandHandlingModule(commandHandlingModule);
+                .registerCommandHandlingModule(commandHandlingModule)
+                .registerQueryHandlingModule(queryHandlingModule)
+                .messaging(messaging -> messaging.eventProcessing(
+                        processing -> processing.pooledStreaming(pooled -> pooled.processor(eventProcessor))))
+                // Both are needed for the event processor to remember its progress across restarts.
+                .componentRegistry(registry -> registry
+                        .registerComponent(TransactionManager.class, c -> OpenDcbAxonPostgres.transactionManager(dataSource))
+                        .registerComponent(TokenStore.class, c -> OpenDcbAxonPostgres.tokenStore(dataSource)));
     }
 
     private static DataSource buildDataSource() {

@@ -15,8 +15,14 @@
  */
 package com.highkeen.opendcb.routing.axon.springboot;
 
+import com.highkeen.opendcb.integrations.axon.JdbcTransactionManager;
 import org.axonframework.conversion.jackson.JacksonConverter;
+import org.axonframework.messaging.core.EmptyApplicationContext;
+import org.axonframework.messaging.core.unitofwork.ProcessingContext;
+import org.axonframework.messaging.core.unitofwork.SimpleUnitOfWorkFactory;
+import org.axonframework.messaging.core.unitofwork.TransactionalUnitOfWorkFactory;
 import org.axonframework.messaging.core.unitofwork.transaction.jdbc.JdbcTransactionalExecutorProvider;
+import org.axonframework.messaging.eventhandling.processing.streaming.token.TrackingToken;
 import org.axonframework.messaging.eventhandling.processing.streaming.token.store.UnableToClaimTokenException;
 import org.axonframework.messaging.eventhandling.processing.streaming.token.store.jdbc.GenericTokenTableFactory;
 import org.axonframework.messaging.eventhandling.processing.streaming.token.store.jdbc.JdbcTokenStore;
@@ -26,12 +32,14 @@ import org.springframework.boot.jdbc.DataSourceBuilder;
 
 import javax.sql.DataSource;
 import java.util.concurrent.Callable;
+import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutionException;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.function.Function;
 
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
@@ -64,21 +72,22 @@ class JdbcTokenStoreClaimConflictTest {
         JdbcTokenStore jvmB = tokenStore(dataSource, "jvm-b");
 
         jvmA.createSchema(GenericTokenTableFactory.INSTANCE);
-        jvmA.initializeTokenSegments(PROCESSOR_NAME, 1, null, null).get();
+        inUnitOfWork(dataSource, context -> jvmA.initializeTokenSegments(PROCESSOR_NAME, 1, null, context));
 
         // JVM A claims the segment.
-        jvmA.fetchToken(PROCESSOR_NAME, SEGMENT_ID, null).get();
+        inUnitOfWork(dataSource, context -> jvmA.fetchToken(PROCESSOR_NAME, SEGMENT_ID, context));
 
         // JVM B tries to claim the very same segment while JVM A still holds it — must fail.
-        assertThatThrownBy(() -> jvmB.fetchToken(PROCESSOR_NAME, SEGMENT_ID, null).get())
+        assertThatThrownBy(() -> inUnitOfWork(dataSource, context -> jvmB.fetchToken(PROCESSOR_NAME, SEGMENT_ID, context)))
                 .isInstanceOf(ExecutionException.class)
                 .hasCauseInstanceOf(UnableToClaimTokenException.class);
 
         // JVM A releases its claim.
-        jvmA.releaseClaim(PROCESSOR_NAME, SEGMENT_ID, null).get();
+        inUnitOfWork(dataSource, context -> jvmA.releaseClaim(PROCESSOR_NAME, SEGMENT_ID, context));
 
         // Now JVM B can claim it.
-        assertThat(jvmB.fetchToken(PROCESSOR_NAME, SEGMENT_ID, null).get()).isNull();
+        TrackingToken token = inUnitOfWork(dataSource, context -> jvmB.fetchToken(PROCESSOR_NAME, SEGMENT_ID, context));
+        assertThat(token).isNull();
     }
 
     /**
@@ -98,7 +107,7 @@ class JdbcTokenStoreClaimConflictTest {
         JdbcTokenStore jvmB = tokenStore(dataSource, "jvm-b");
 
         jvmA.createSchema(GenericTokenTableFactory.INSTANCE);
-        jvmA.initializeTokenSegments(PROCESSOR_NAME, 1, null, null).get();
+        inUnitOfWork(dataSource, context -> jvmA.initializeTokenSegments(PROCESSOR_NAME, 1, null, context));
 
         CountDownLatch ready = new CountDownLatch(2);
         CountDownLatch go = new CountDownLatch(1);
@@ -106,8 +115,8 @@ class JdbcTokenStoreClaimConflictTest {
         boolean succeededA;
         boolean succeededB;
         try {
-            Future<Boolean> futureA = executor.submit(claimRaceTask(jvmA, ready, go));
-            Future<Boolean> futureB = executor.submit(claimRaceTask(jvmB, ready, go));
+            Future<Boolean> futureA = executor.submit(claimRaceTask(dataSource, jvmA, ready, go));
+            Future<Boolean> futureB = executor.submit(claimRaceTask(dataSource, jvmB, ready, go));
 
             assertTrue(ready.await(10, TimeUnit.SECONDS), "both racing threads should reach the start line");
             go.countDown();
@@ -121,12 +130,12 @@ class JdbcTokenStoreClaimConflictTest {
         assertTrue(succeededA ^ succeededB, "exactly one of the two racing claim attempts must succeed");
     }
 
-    private static Callable<Boolean> claimRaceTask(JdbcTokenStore tokenStore, CountDownLatch ready, CountDownLatch go) {
+    private static Callable<Boolean> claimRaceTask(DataSource dataSource, JdbcTokenStore tokenStore, CountDownLatch ready, CountDownLatch go) {
         return () -> {
             ready.countDown();
             go.await();
             try {
-                tokenStore.fetchToken(PROCESSOR_NAME, SEGMENT_ID, null).get();
+                inUnitOfWork(dataSource, context -> tokenStore.fetchToken(PROCESSOR_NAME, SEGMENT_ID, context));
                 return true;
             } catch (ExecutionException e) {
                 if (e.getCause() instanceof UnableToClaimTokenException) {
@@ -135,6 +144,15 @@ class JdbcTokenStoreClaimConflictTest {
                 throw e;
             }
         };
+    }
+
+    /** Runs the action the way an event processor does: in a unit of work with a transaction attached. */
+    private static <R> R inUnitOfWork(DataSource dataSource, Function<ProcessingContext, CompletableFuture<R>> action)
+            throws Exception {
+        return new TransactionalUnitOfWorkFactory(
+                new JdbcTransactionManager(dataSource),
+                new SimpleUnitOfWorkFactory(EmptyApplicationContext.INSTANCE))
+                .create().executeWithResult(action).get();
     }
 
     private static JdbcTokenStore tokenStore(DataSource dataSource, String nodeId) {

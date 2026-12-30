@@ -104,6 +104,18 @@ A second framework showing up in the market means adding
 framework's own storage SPI the same way. `eventstore-postgres` (and any
 other provider) needs zero changes to support it.
 
+Two more things live here because they need Axon but no specific provider:
+
+- **Waking up event processors.** Axon only reads a stream again when its
+  callback fires, or when a fallback timer expires seconds later. The engine
+  fires callbacks right after its own appends, and polls `maxPosition()`
+  (every 100 ms by default, one query per engine) for appends by other JVMs.
+- **`JdbcTransactionManager`.** Axon's `JdbcTokenStore` takes its connection
+  from the active processing context, and Axon ships nothing outside its
+  Spring extension that puts a JDBC connection there. Giving the token store
+  a connection of its own instead would commit progress separately from the
+  read model, losing or repeating events on a crash.
+
 Note: `eventstore-axon` and `eventstore-postgres` were originally verified
 independently (unit tests against an in-memory double; the Postgres contract
 suite against a real container). `bootstrap-axon-postgres` closed that gap —
@@ -431,9 +443,8 @@ EventSourcingConfigurer.create()
 **What `opendcb-snapshot-postgres` actually is, given the above: one
 Postgres-backed `SnapshotStore` implementation.** Two async methods —
 `store(QualifiedName, Object identifier, Snapshot)` and
-`load(QualifiedName, Object identifier)` (no `ProcessingContext` parameter
-— confirmed from the real 5.1.2 interface, correcting an earlier draft of
-this section that assumed one by analogy with `EventStorageEngine`) —
+`load(QualifiedName, Object identifier)` (each also taking a nullable
+`ProcessingContext` since Axon 5.3, which this module ignores) —
 backed by a single table (`snapshot`: qualified name, identifier, position,
 version, payload, metadata, timestamp; composite primary key on
 `(qualified_name, identifier)`, one row per name+identifier, replaced via
@@ -455,18 +466,12 @@ concurrency-contended the way `eventstore-postgres`'s append path is.
   this module specifically, and re-verify against source on every Axon
   version bump — don't assume this API surface is as stable as what
   `integrations/eventstore-axon` targets.
-- **`SnapshotCapableEventStorageEngine.decorate(...)`, a convenience
-  static factory, does not exist at all in this project's pinned `5.1.2`
-  source** — it is `@since 5.3.0`, a later minor version, not merely "newer
-  than preferred." This was confirmed directly by reading the actual
-  `5.1.2` class, not inferred from a version-number comparison alone. The
-  constructor `SnapshotCapableEventStorageEngine(EventStorageEngine delegate,
-  SnapshotStore snapshotStore)` is `@since 5.1.0` and does exist — but per
-  the auto-decoration mechanism above, `opendcb-snapshot-postgres` never
-  actually calls it directly at all: registering `PostgresSnapshotStore` as
-  the `SnapshotStore` component is sufficient, and Axon's own
-  `ConfigurationEnhancer` performs the wrapping. No project-wide (or even
-  module-local) Axon version bump was needed for this module.
+- **It has broken once already.** Axon 5.3 added a `ProcessingContext`
+  parameter to both `SnapshotStore` methods and made the interface a
+  `DescribableComponent`. As of 5.4.3 the `load` method implemented here is
+  deprecated for removal in favour of one taking a list of `SnapshotQuery`,
+  yet still abstract: that replacement's default implementation delegates to
+  it. Expect another change on a later upgrade.
 
 ## Bootstrap modules: zero-boilerplate wiring without requiring Spring
 

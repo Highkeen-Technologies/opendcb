@@ -35,6 +35,7 @@ import org.axonframework.messaging.eventstreaming.StreamingCondition;
 import org.axonframework.messaging.eventstreaming.Tag;
 import org.junit.jupiter.api.Test;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -44,6 +45,8 @@ import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletionException;
 import java.util.concurrent.ExecutionException;
+import java.util.concurrent.Semaphore;
+import java.util.concurrent.TimeUnit;
 import java.util.function.Function;
 import java.util.function.Predicate;
 
@@ -133,6 +136,82 @@ class AbstractDcbEventStorageEngineTest {
     }
 
     @Test
+    void stream_callbackFiresForAppendsThroughThisEngine_withoutWaitingForAPoll() throws Exception {
+        AbstractDcbEventStorageEngine rarelyPolling =
+                new AbstractDcbEventStorageEngine(storage, new JacksonConverter(), Duration.ofHours(1));
+        MessageStream<EventMessage> stream =
+                rarelyPolling.stream(StreamingCondition.startingFrom(new GlobalSequenceTrackingToken(0)));
+        Semaphore signals = new Semaphore(0);
+        stream.setCallback(signals::release);
+        assertEquals(0, signals.availablePermits());
+
+        AppendTransaction<?> transaction = rarelyPolling.appendEvents(
+                AppendCondition.none(), null, List.of(taggedEvent("OrderPlaced", "orderId", "order-1"))).get();
+        transaction.commit().get();
+
+        assertTrue(signals.tryAcquire(10, TimeUnit.SECONDS));
+        assertTrue(stream.next().isPresent());
+        stream.close();
+    }
+
+    @Test
+    void stream_callbackFiresEveryTimeAnotherJvmAppends() throws Exception {
+        MessageStream<EventMessage> stream =
+                engine.stream(StreamingCondition.startingFrom(new GlobalSequenceTrackingToken(0)));
+        Semaphore signals = new Semaphore(0);
+        stream.setCallback(signals::release);
+
+        for (int position = 1; position <= 3; position++) {
+            storage.append(storedEvent(position, "OrderPlaced", "orderId", "order-1"));
+            assertTrue(signals.tryAcquire(10, TimeUnit.SECONDS), "no signal for event " + position);
+            assertTrue(stream.next().isPresent());
+        }
+        stream.close();
+    }
+
+    @Test
+    void stream_callbackIsNotCalledAfterClose() throws Exception {
+        MessageStream<EventMessage> stream =
+                engine.stream(StreamingCondition.startingFrom(new GlobalSequenceTrackingToken(0)));
+        Semaphore signals = new Semaphore(0);
+        stream.setCallback(signals::release);
+        stream.close();
+
+        storage.append(storedEvent(1, "OrderPlaced", "orderId", "order-1"));
+
+        assertFalse(signals.tryAcquire(500, TimeUnit.MILLISECONDS));
+    }
+
+    @Test
+    void stream_findsAMatchBehindMoreThanOneBatchOfOtherEvents() {
+        for (int position = 1; position <= 1000; position++) {
+            storage.append(storedEvent(position, "Noise", "orderId", "other"));
+        }
+        storage.append(storedEvent(1001, "OrderPlaced", "orderId", "order-1"));
+
+        MessageStream<EventMessage> stream = engine.stream(StreamingCondition.conditionFor(
+                new GlobalSequenceTrackingToken(0), EventCriteria.havingTags(Tag.of("orderId", "order-1"))));
+
+        assertTrue(stream.hasNextAvailable());
+    }
+
+    @Test
+    void stream_callsBackToReadOn_whenOneReadCannotSkipAllOtherEvents() throws Exception {
+        for (int position = 1; position <= 5000; position++) {
+            storage.append(storedEvent(position, "Noise", "orderId", "other"));
+        }
+        storage.append(storedEvent(5001, "OrderPlaced", "orderId", "order-1"));
+        MessageStream<EventMessage> stream = engine.stream(StreamingCondition.conditionFor(
+                new GlobalSequenceTrackingToken(0), EventCriteria.havingTags(Tag.of("orderId", "order-1"))));
+        Semaphore signals = new Semaphore(0);
+        stream.setCallback(signals::release);
+
+        assertTrue(signals.tryAcquire(10, TimeUnit.SECONDS));
+        assertTrue(stream.next().isPresent());
+        stream.close();
+    }
+
+    @Test
     void tokens_delegateToStoragePositions() throws Exception {
         storage.events.add(storedEvent(1, "OrderPlaced", "orderId", "order-1"));
         storage.events.add(storedEvent(2, "OrderShipped", "orderId", "order-1"));
@@ -186,6 +265,10 @@ class AbstractDcbEventStorageEngineTest {
     private static final class InMemoryEventStoreStorage implements EventStoreStorage {
 
         private final List<StoredEvent> events = new ArrayList<>();
+
+        synchronized void append(StoredEvent event) {
+            events.add(event);
+        }
 
         @Override
         public synchronized long appendAtomically(List<StoredEvent> newEvents, long conflictCheckFromPositionExclusive,
