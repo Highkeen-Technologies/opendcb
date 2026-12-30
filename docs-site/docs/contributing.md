@@ -70,6 +70,12 @@ committed value, so it only has to be *a* valid unreleased-dev version,
 not a correctly-predicted next release number. No PR should ever exist
 whose sole purpose is bumping these two numbers by hand.
 
+The same commit points the install snippets in the README and on this site at
+the version just released (pre-releases excepted), so don't update those by
+hand either. It lands before the release is published on
+central.sonatype.com; if you drop a deployment instead of publishing it,
+revert the documentation part of that commit.
+
 **`release.yml` is never triggered by a pull request.** It only runs on a
 pushed `v*.*.*` tag or a manually dispatched `workflow_dispatch` run — an
 ordinary PR merge into `main` never publishes anything. Its own final
