@@ -48,8 +48,14 @@ hand. Concretely:
   found, it falls back to your application's primary `DataSource`, logging
   an `INFO` message when it does — worth watching for, since falling back to
   the wrong database would make token coordination meaningless.
-- It creates the token store's own table via Axon's `GenericTokenTableFactory`
-  if it doesn't already exist. This is controlled by
+- The exception: with Axon's own Spring Boot starter on the classpath, tokens
+  go to your application's `DataSource` instead, because that is the database
+  Spring's transactions run on. It is also where your read models are, so
+  progress and read model are committed together.
+- It publishes a `TransactionManager` bean (`openDcbTransactionManager`),
+  which the token store needs to get its connection from — unless you defined
+  one, or Axon's Spring Boot starter provides the one backed by Spring.
+- It creates the token store's own table if it doesn't already exist. This is controlled by
   `opendcb.routing.autoCreateSchema`, `true` by default — same idea as the
   starter's own `autoCreateSchema` setting for the event tables.
 
@@ -64,6 +70,9 @@ That's the only property this module defines — see the full list on the
 [Configuration Properties](../reference/configuration-properties.md) page.
 
 ## What's next
+
+To write a projection for these segments to process, see
+[Projections and Queries](projections-and-queries.md).
 
 To see this in action — two instances actually splitting the work — walk
 through [Scale Across Multiple Instances](../tutorials/scale-across-multiple-instances.md).

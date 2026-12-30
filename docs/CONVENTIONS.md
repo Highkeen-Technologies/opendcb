@@ -81,8 +81,8 @@
   knowledge.
 - When an implementation makes a deliberate simplification versus what
   "real" framework-integrated code would do (e.g. `integrations/eventstore-axon`
-  not applying an upcaster, since Axon Framework 5.1.2 has no released
-  upcaster/`IntermediateEventRepresentation` SPI to wire up — see
+  not applying an upcaster, since `org.axonframework` has no such SPI and
+  Axoniq's is commercially licensed — see
   @docs/ROADMAP.md's open questions), document it explicitly in the class
   Javadoc, not just in a comment buried in the method body.
 

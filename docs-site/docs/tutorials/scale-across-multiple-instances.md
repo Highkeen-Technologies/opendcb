@@ -14,7 +14,8 @@ You need a Spring Boot application already using `opendcb-axon-spring-boot-start
 with at least one Axon event processor registered (for example, a
 projection built with `@EventHandler` methods on a
 `PooledStreamingEventProcessor`). If you don't have this yet, work through
-[Spring Boot Setup](../setup/spring-boot-setup.md) first.
+[Spring Boot Setup](../setup/spring-boot-setup.md) and
+[Projections and Queries](../module-guides/projections-and-queries.md) first.
 
 ## Step 2: add the routing dependency
 
@@ -29,9 +30,10 @@ projection built with `@EventHandler` methods on a
 With this on the classpath, `OpenDcbTokenStoreAutoConfiguration` publishes a
 `TokenStore` bean automatically — as long as you haven't already defined
 your own, and as long as a `DataSource` bean exists in your application.
-By default it points at the same database as your event store (the
-`openDcbEventStoreDataSource` bean the starter builds), and creates its own
-token table if it doesn't exist yet, controlled by
+It points at the same database as your event store (the
+`openDcbEventStoreDataSource` bean the starter builds) — or, with Axon's own
+Spring Boot starter on the classpath, at your application's database, where
+your read models are — and creates its own token table if it doesn't exist yet, controlled by
 `opendcb.routing.autoCreateSchema` (`true` by default).
 
 No further code is required — this is the entire setup.

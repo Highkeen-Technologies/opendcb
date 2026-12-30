@@ -17,6 +17,8 @@ package com.highkeen.opendcb.springboot.axon;
 
 import org.springframework.boot.context.properties.ConfigurationProperties;
 
+import java.time.Duration;
+
 /**
  * Binds {@code opendcb.eventstore.*} properties for {@link OpenDcbPostgresAutoConfiguration}.
  */
@@ -36,6 +38,12 @@ public class OpenDcbProperties {
      */
     private boolean autoCreateSchema = true;
 
+    /**
+     * How often to check for events appended by other application instances while event processors are
+     * running. Events appended by this instance are noticed immediately regardless.
+     */
+    private Duration pollInterval = Duration.ofMillis(100);
+
     private final DataSourceProperties datasource = new DataSourceProperties();
 
     public String getProvider() {
@@ -52,6 +60,14 @@ public class OpenDcbProperties {
 
     public void setAutoCreateSchema(boolean autoCreateSchema) {
         this.autoCreateSchema = autoCreateSchema;
+    }
+
+    public Duration getPollInterval() {
+        return pollInterval;
+    }
+
+    public void setPollInterval(Duration pollInterval) {
+        this.pollInterval = pollInterval;
     }
 
     public DataSourceProperties getDatasource() {

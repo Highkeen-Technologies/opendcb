@@ -104,12 +104,10 @@ against. Practically: pin your Axon version tightly if you depend on this
 module, and treat an Axon version bump as a reason to re-check this
 module's behavior, not something to upgrade blindly.
 
-One consequence of this API surface still moving: `SnapshotCapableEventStorageEngine.decorate(...)`,
-a convenience static factory, doesn't exist yet at Axon 5.1.2 — it's
-`@since 5.3.0`. This turns out not to matter for you as a consumer of
-`opendcb-snapshot-postgres`, since the auto-decoration path above never
-calls it (or the constructor) directly — registering the `SnapshotStore`
-component is all this module ever asks you to do.
+This has already happened once: between Axon 5.1 and 5.4 the methods of
+`SnapshotStore` gained a parameter. An `opendcb-snapshot-postgres` built for
+one of them does not work with the other, so match the `-axon5.x` suffix of
+the OpenDCB version to your Axon version.
 
 ## What's next
 

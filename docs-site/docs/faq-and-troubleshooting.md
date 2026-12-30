@@ -40,12 +40,20 @@ Work through these in order:
    application's primary `DataSource` — check the `INFO` log line it emits
    when it does this, and confirm that's really the database you meant.
 
+## Why does my event processor fail with "No transactional executor bound to the given processing context"?
+
+A `JdbcTokenStore` is registered without a transaction manager to provide its
+connection. In plain Java, register
+`OpenDcbAxonPostgres.transactionManager(dataSource)` as the
+`TransactionManager` component — see
+[Projections and Queries](module-guides/projections-and-queries.md).
+
 ## Does this support event upcasting/schema evolution?
 
-No, not yet, and honestly: not because it was skipped, but because Axon
-Framework 5.1.2 itself has no released upcaster SPI to integrate with — the
-only such code lives in an internal Axon module explicitly marked "not to
-be released." `integrations/eventstore-axon` documents this as a known
+No. Axon offers event transformation (its name for upcasting) only in its
+commercially licensed framework, which OpenDCB does not depend on; the free
+Axon Framework has nothing to integrate with as of 5.4.
+`integrations/eventstore-axon` documents this as a known
 limitation rather than a bug. In practice, avoid non-backward-compatible
 changes to an event's shape once it's published. See
 [Axon Integration](module-guides/axon-integration.md#a-known-limitation-no-event-upcasting-yet)

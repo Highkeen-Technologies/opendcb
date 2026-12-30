@@ -13,12 +13,15 @@ Framework 5 code from there. Dispatches an `OpenAccount` and two
 `DepositMoney` commands against a real PostgreSQL-backed store, then builds
 a **second, independent** `EventSourcingConfigurer` against the same
 database and re-sources the account — proving the state is durable in
-Postgres, not just held in memory.
+Postgres, not just held in memory. A projection keeps an `account_balance`
+table up to date, which the example reads with a plain query and a
+subscription query.
 
 **Takes**: a couple of minutes (start a Postgres container, `mvn install`,
 `exec:java`).
 
 - [Repo directory](https://github.com/Highkeen-Technologies/opendcb/tree/main/examples/plain-java-sample)
+- [Guide: Projections and Queries](module-guides/projections-and-queries.md)
 - [Tutorial: Build Your First Event-Sourced Entity](tutorials/build-your-first-event-sourced-entity.md)
 
 ## microservices-sample

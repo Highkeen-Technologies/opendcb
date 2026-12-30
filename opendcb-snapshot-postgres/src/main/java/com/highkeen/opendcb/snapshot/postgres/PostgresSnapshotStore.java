@@ -16,11 +16,14 @@
 package com.highkeen.opendcb.snapshot.postgres;
 
 import com.fasterxml.jackson.databind.ObjectMapper;
+import org.axonframework.common.infra.ComponentDescriptor;
 import org.axonframework.eventsourcing.eventstore.GlobalIndexPosition;
 import org.axonframework.eventsourcing.eventstore.Position;
 import org.axonframework.eventsourcing.snapshot.api.Snapshot;
 import org.axonframework.eventsourcing.snapshot.store.SnapshotStore;
 import org.axonframework.messaging.core.QualifiedName;
+import org.axonframework.messaging.core.unitofwork.ProcessingContext;
+import org.jspecify.annotations.Nullable;
 
 import javax.sql.DataSource;
 import java.sql.Connection;
@@ -52,6 +55,10 @@ import java.util.concurrent.CompletableFuture;
  * module lives outside {@code integrations/eventstore-axon}, so it has no existing {@code
  * Converter} to reuse, and a direct Jackson dependency is the same pragmatic pattern already used
  * elsewhere in this toolkit for classes that aren't part of that adapter.
+ *
+ * <p>Snapshots are read and written on a connection of their own, not the one of the given {@link
+ * ProcessingContext}: a snapshot is only a cache of the event log, so it need not be atomic with
+ * anything else.
  */
 public class PostgresSnapshotStore implements SnapshotStore {
 
@@ -110,7 +117,8 @@ public class PostgresSnapshotStore implements SnapshotStore {
     }
 
     @Override
-    public CompletableFuture<Void> store(QualifiedName qualifiedName, Object identifier, Snapshot snapshot) {
+    public CompletableFuture<Void> store(QualifiedName qualifiedName, Object identifier, Snapshot snapshot,
+                                         @Nullable ProcessingContext context) {
         Objects.requireNonNull(qualifiedName, "qualifiedName must not be null");
         Objects.requireNonNull(identifier, "identifier must not be null");
         Objects.requireNonNull(snapshot, "snapshot must not be null");
@@ -140,7 +148,9 @@ public class PostgresSnapshotStore implements SnapshotStore {
     }
 
     @Override
-    public CompletableFuture<Snapshot> load(QualifiedName qualifiedName, Object identifier) {
+    @SuppressWarnings("removal") // Still abstract in Axon 5.4.3; its replacement delegates to this method.
+    public CompletableFuture<Snapshot> load(QualifiedName qualifiedName, Object identifier,
+                                            @Nullable ProcessingContext context) {
         Objects.requireNonNull(qualifiedName, "qualifiedName must not be null");
         Objects.requireNonNull(identifier, "identifier must not be null");
         return CompletableFuture.supplyAsync(() -> loadBlocking(qualifiedName, identifier));
@@ -197,5 +207,10 @@ public class PostgresSnapshotStore implements SnapshotStore {
         } catch (Exception e) {
             throw new IllegalStateException("Failed to deserialize snapshot metadata", e);
         }
+    }
+
+    @Override
+    public void describeTo(ComponentDescriptor descriptor) {
+        descriptor.describeProperty("dataSource", dataSource);
     }
 }

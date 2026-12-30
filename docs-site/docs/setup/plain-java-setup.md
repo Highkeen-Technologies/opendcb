@@ -70,6 +70,9 @@ From here, `configuration.getComponent(CommandGateway.class)` gives you a
 working `CommandGateway` to dispatch commands against, exactly like any
 other Axon Framework 5 application.
 
+To keep read models up to date and answer queries as well, continue with
+[Projections and Queries](../module-guides/projections-and-queries.md).
+
 ## Compared to Spring Boot
 
 This is exactly what

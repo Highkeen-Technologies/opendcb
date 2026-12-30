@@ -40,14 +40,11 @@ underneath.
 
 ## A known limitation: no event upcasting yet
 
-Axon Framework has a concept called "upcasting" — translating an old
-version of an event's payload into a newer shape, so you can change an
-event's structure over time without breaking replay of old events. As of
-Axon Framework 5.1.2, there's no released upcaster mechanism to plug into
-— the only such code lives in an internal module Axon's own maintainers
-have explicitly marked as not meant for release. Because there's nothing
-released to integrate with, `AbstractDcbEventStorageEngine` doesn't apply
-any upcasting today. In practice: once you publish an event's shape, avoid
-changing its structure in a way that isn't backward-compatible. See the
-[FAQ](../faq-and-troubleshooting.md) for more, and revisit this page once
-Axon ships a released mechanism.
+"Upcasting" — Axon now calls it event transformation — means translating an
+old version of an event's payload into a newer shape while reading it. Axon
+offers this only as part of its commercially licensed framework (as of Axon
+5.4), which OpenDCB does not depend on, so `AbstractDcbEventStorageEngine`
+doesn't apply any. In practice: once you publish an event's shape, avoid
+changing its structure in a way the JSON converter can't absorb. Adding or
+dropping a field is usually fine; renaming the event class is not. See the
+[FAQ](../faq-and-troubleshooting.md) for more.

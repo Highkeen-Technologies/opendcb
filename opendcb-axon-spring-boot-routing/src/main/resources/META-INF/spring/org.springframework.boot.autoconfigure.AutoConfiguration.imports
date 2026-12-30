@@ -1,1 +1,2 @@
 com.highkeen.opendcb.routing.axon.springboot.OpenDcbTokenStoreAutoConfiguration
+com.highkeen.opendcb.routing.axon.springboot.OpenDcbTransactionManagerAutoConfiguration

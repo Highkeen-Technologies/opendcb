@@ -28,7 +28,12 @@ instance command (`DepositMoney`).
 3. Builds an `EventSourcingConfigurer`, dispatches an `OpenAccount` and two
    `DepositMoney` commands via `CommandGateway`, and prints the resulting
    state.
-4. Shuts that configurer down, builds a **second, completely independent**
+4. Reads the balance back from the read side: `AccountBalanceProjection`
+   maintains an `account_balance` table from the events, and a subscription
+   query reports each change to it. Its progress is kept in Postgres too,
+   through `OpenDcbAxonPostgres.tokenStore(dataSource)` and
+   `OpenDcbAxonPostgres.transactionManager(dataSource)`.
+5. Shuts that configurer down, builds a **second, completely independent**
    `EventSourcingConfigurer` against the same database
    (`autoCreateSchema=false` — the schema already exists), and re-sources the
    same account. Both the write-side and re-sourced-read-side state are

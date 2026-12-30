@@ -47,6 +47,7 @@ import org.axonframework.messaging.eventstreaming.StreamingCondition;
 import org.axonframework.messaging.eventstreaming.Tag;
 import org.jspecify.annotations.Nullable;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -64,8 +65,8 @@ import java.util.stream.Collectors;
  * Adapts a framework-agnostic {@link EventStoreStorage} (from {@code eventstore-core}) to Axon
  * Framework 5's {@link EventStorageEngine} SPI.
  *
- * <p>This is the only class in the OpenDCB toolkit that imports {@code org.axonframework} — see
- * {@code docs/ARCHITECTURE.md}. All persistence is delegated to the {@link EventStoreStorage}
+ * <p>This is where Axon's storage SPI meets OpenDCB's storage port — see {@code
+ * docs/ARCHITECTURE.md}. All persistence is delegated to the {@link EventStoreStorage}
  * given at construction; this class only translates between Axon's types ({@link
  * TaggedEventMessage}, {@link AppendCondition}, {@link ConsistencyMarker}, {@link MessageStream},
  * {@link EventsCondition}) and {@link StoredEvent}.
@@ -75,14 +76,11 @@ import java.util.stream.Collectors;
  * <p>Payloads are (de)serialized via Axon's real {@link Converter} SPI — {@code
  * converter.convert(payload, String.class)} on write, {@code converter.convert(json,
  * payloadClass)} on read — keyed by the payload's fully-qualified class name (stored as {@link
- * StoredEvent#payloadClass()}). No upcaster is applied: as of Axon Framework 5.1.2, the only
- * upcaster/{@code IntermediateEventRepresentation} mechanism in the framework's own source lives in
- * its unreleased {@code axon-todo} module (not part of {@code axon-framework-bom}, and documented by
- * Axon's own maintainers as "not to be released code that should be upgraded to current
- * standards") — there is no released SPI to wire up yet. See {@code docs/ROADMAP.md}'s open
- * questions section for the grounding behind this. Schema evolution (renaming a payload class,
- * restructuring its fields) is therefore still unsupported; revisit once Axon ships a released
- * transformation/upcaster mechanism.
+ * StoredEvent#payloadClass()}). No upcaster is applied: as of Axon Framework 5.4.3, event
+ * transformation is only available in Axoniq's commercially licensed framework, which this toolkit
+ * must not depend on; {@code org.axonframework} itself has no SPI to wire up. See {@code
+ * docs/ROADMAP.md}'s open questions section. Changes the {@link Converter} cannot absorb (renaming a
+ * payload class, restructuring its fields) are therefore unsupported.
  *
  * <h2>Deliberate simplification: position/marker numbering</h2>
  *
@@ -93,27 +91,46 @@ import java.util.stream.Collectors;
  * EventStoreStorage} providers are expected to hand out strictly increasing positions — so no
  * translation is required for this to be internally consistent.
  *
- * <h2>Deliberate simplification: streaming is poll-based, not push-based</h2>
+ * <h2>Streaming: how consumers learn about new events</h2>
  *
- * <p>{@link #stream(StreamingCondition)} returns a {@link MessageStream} that re-queries {@link
- * EventStoreStorage#readRange} on every {@code next()}/{@code peek()}/{@code hasNextAvailable()}
- * call rather than being notified by the storage layer when new events arrive. {@link
- * MessageStream#setCallback(Runnable)} only fires immediately if a matching event is already
- * available at registration time — there is no background notification when new events are
- * appended later. Callers must keep polling (e.g. via a scheduled {@code hasNextAvailable()}
- * check) to observe new events.
+ * <p>{@link #stream(StreamingCondition)} returns a {@link MessageStream} that queries {@link
+ * EventStoreStorage#readRange} whenever its buffer is empty. A callback registered through {@link
+ * MessageStream#setCallback(Runnable)} is invoked right after an append made through this engine, and
+ * within one poll interval ({@link #DEFAULT_POLL_INTERVAL} unless configured) after an append made by
+ * another JVM. While any stream has a callback, that costs one {@link EventStoreStorage#maxPosition()}
+ * query per interval for the whole engine.
+ *
+ * <p>Deliberate simplification: callbacks do not look at the stream's criteria, so one may be invoked
+ * when only non-matching events were appended. The {@link MessageStream#setCallback(Runnable)}
+ * contract allows this.
  */
 public class AbstractDcbEventStorageEngine implements EventStorageEngine {
 
     private static final int SOURCING_BATCH_SIZE = Integer.MAX_VALUE;
     private static final int STREAMING_BATCH_SIZE = 256;
+    private static final int STREAMING_MAX_BATCHES_PER_READ = 16;
+
+    /** How often the store is checked for events appended by other JVMs, unless configured otherwise. */
+    public static final Duration DEFAULT_POLL_INTERVAL = Duration.ofMillis(100);
 
     private final EventStoreStorage storage;
     private final Converter converter;
+    private final AppendNotifier appendNotifier;
 
     public AbstractDcbEventStorageEngine(EventStoreStorage storage, Converter converter) {
+        this(storage, converter, DEFAULT_POLL_INTERVAL);
+    }
+
+    /**
+     * @param storage      the storage to persist events in and read them from.
+     * @param converter    the {@link Converter} used to (de)serialize event payloads.
+     * @param pollInterval how often to check the store for events appended by other JVMs while event streams are
+     *                     open. Appends made through this engine are noticed immediately regardless.
+     */
+    public AbstractDcbEventStorageEngine(EventStoreStorage storage, Converter converter, Duration pollInterval) {
         this.storage = Objects.requireNonNull(storage, "storage must not be null");
         this.converter = Objects.requireNonNull(converter, "converter must not be null");
+        this.appendNotifier = new AppendNotifier(storage::maxPosition, pollInterval);
     }
 
     @Override
@@ -141,6 +158,7 @@ public class AbstractDcbEventStorageEngine implements EventStorageEngine {
                             toAppend,
                             conflictCheckFromPositionExclusive,
                             storedEvent -> matches(storedEvent, condition));
+                    appendNotifier.appended(lastAppendedPosition);
                     return CompletableFuture.completedFuture(lastAppendedPosition);
                 } catch (EventStoreStorage.ConcurrentAppendConflictException e) {
                     return CompletableFuture.failedFuture(
@@ -168,7 +186,7 @@ public class AbstractDcbEventStorageEngine implements EventStorageEngine {
     }
 
     @Override
-    public MessageStream<EventMessage> source(SourcingCondition condition) {
+    public MessageStream<EventMessage> source(SourcingCondition condition, @Nullable ProcessingContext context) {
         long startPositionExclusive = switch (condition.strategy()) {
             case SourcingStrategy.Absolute(Position position) -> Math.max(0, GlobalIndexPosition.toIndex(position));
             default -> throw new UnsupportedOperationException(
@@ -283,18 +301,20 @@ public class AbstractDcbEventStorageEngine implements EventStorageEngine {
 
     /**
      * Infinite, poll-based {@link MessageStream} backed by repeated {@link EventStoreStorage#readRange}
-     * calls — see this class's Javadoc for why this is a deliberate simplification versus a
-     * push-notified stream.
+     * calls, whose callback is driven by the engine's {@link AppendNotifier}.
      */
-    private final class PollingEventMessageStream implements MessageStream<EventMessage> {
+    private final class PollingEventMessageStream implements MessageStream<EventMessage>, AppendNotifier.Listener {
 
         private final EventsCondition condition;
         private final Deque<StoredEvent> buffer = new ArrayDeque<>();
         private long rawCursor;
         private volatile boolean closed = false;
+        private Runnable callback;
+        private long signalledPosition;
 
         private PollingEventMessageStream(long startPositionExclusive, EventsCondition condition) {
             this.rawCursor = startPositionExclusive;
+            this.signalledPosition = startPositionExclusive;
             this.condition = condition;
         }
 
@@ -302,13 +322,21 @@ public class AbstractDcbEventStorageEngine implements EventStorageEngine {
             if (closed || !buffer.isEmpty()) {
                 return;
             }
-            List<StoredEvent> batch = storage.readRange(rawCursor, null, STREAMING_BATCH_SIZE);
-            for (StoredEvent storedEvent : batch) {
-                rawCursor = storedEvent.position();
-                if (matches(storedEvent, condition)) {
-                    buffer.addLast(storedEvent);
+            // A whole batch may hold nothing that matches, which does not mean the stream has caught up.
+            for (int i = 0; i < STREAMING_MAX_BATCHES_PER_READ; i++) {
+                List<StoredEvent> batch = storage.readRange(rawCursor, null, STREAMING_BATCH_SIZE);
+                for (StoredEvent storedEvent : batch) {
+                    rawCursor = storedEvent.position();
+                    if (matches(storedEvent, condition)) {
+                        buffer.addLast(storedEvent);
+                    }
+                }
+                if (!buffer.isEmpty() || batch.size() < STREAMING_BATCH_SIZE) {
+                    return;
                 }
             }
+            // Gave up to not block the consumer for too long; have the next poll call it back to read on.
+            signalledPosition = rawCursor;
         }
 
         @Override
@@ -332,9 +360,29 @@ public class AbstractDcbEventStorageEngine implements EventStorageEngine {
 
         @Override
         public void setCallback(Runnable callback) {
-            if (hasNextAvailable()) {
+            synchronized (this) {
+                this.callback = callback;
+                if (!closed) {
+                    appendNotifier.register(this);
+                }
+            }
+            if (closed || hasNextAvailable()) {
                 callback.run();
             }
+        }
+
+        @Override
+        public void onPosition(long maxPosition) {
+            Runnable toRun;
+            synchronized (this) {
+                if (closed || maxPosition <= signalledPosition) {
+                    return;
+                }
+                signalledPosition = maxPosition;
+                toRun = callback;
+            }
+            // Outside the lock: the callback is the consumer's code.
+            toRun.run();
         }
 
         @Override
@@ -360,6 +408,7 @@ public class AbstractDcbEventStorageEngine implements EventStorageEngine {
         public synchronized void close() {
             closed = true;
             buffer.clear();
+            appendNotifier.deregister(this);
         }
 
         private Entry<EventMessage> toEntry(StoredEvent storedEvent) {

@@ -74,8 +74,8 @@ class PostgresSnapshotStoreTest {
                 Map.of("source", "test")
         );
 
-        store.store(qualifiedName, identifier, original).join();
-        Snapshot loaded = store.load(qualifiedName, identifier).join();
+        store.store(qualifiedName, identifier, original, null).join();
+        Snapshot loaded = store.load(qualifiedName, identifier, null).join();
 
         assertEquals(GlobalIndexPosition.toIndex(original.position()), GlobalIndexPosition.toIndex(loaded.position()));
         assertEquals(original.version(), loaded.version());
@@ -97,10 +97,10 @@ class PostgresSnapshotStoreTest {
                 new AccountSnapshotPayload("acct-2", "Grace Hopper", 999L),
                 Instant.now().truncatedTo(ChronoUnit.MILLIS), Map.of());
 
-        store.store(qualifiedName, identifier, first).join();
-        store.store(qualifiedName, identifier, second).join();
+        store.store(qualifiedName, identifier, first, null).join();
+        store.store(qualifiedName, identifier, second, null).join();
 
-        Snapshot loaded = store.load(qualifiedName, identifier).join();
+        Snapshot loaded = store.load(qualifiedName, identifier, null).join();
         assertEquals(second.payload(), loaded.payload());
         assertEquals(GlobalIndexPosition.toIndex(second.position()), GlobalIndexPosition.toIndex(loaded.position()));
 
@@ -118,7 +118,7 @@ class PostgresSnapshotStoreTest {
 
     @Test
     void loadForNeverStoredIdentifierCompletesWithNull() {
-        Snapshot loaded = store.load(new QualifiedName("com.example.Account"), "never-stored").join();
+        Snapshot loaded = store.load(new QualifiedName("com.example.Account"), "never-stored", null).join();
         assertNull(loaded);
     }
 

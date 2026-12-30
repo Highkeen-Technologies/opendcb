@@ -16,6 +16,7 @@
 package com.highkeen.opendcb.springboot.axon;
 
 import com.highkeen.opendcb.bootstrap.axon.postgres.OpenDcbAxonPostgres;
+import org.axonframework.conversion.jackson.JacksonConverter;
 import org.axonframework.eventsourcing.eventstore.EventStorageEngine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -58,7 +59,9 @@ public class OpenDcbPostgresAutoConfiguration {
 
     private static final Logger log = LoggerFactory.getLogger(OpenDcbPostgresAutoConfiguration.class);
 
-    @Bean
+    // Not a default candidate: a second DataSource eligible for injection would make Spring Boot back off from
+    // providing the application's JdbcTemplate and transaction manager. Inject it by its qualifier.
+    @Bean(defaultCandidate = false)
     @ConditionalOnMissingBean(name = "openDcbEventStoreDataSource", value = EventStorageEngine.class)
     public DataSource openDcbEventStoreDataSource(OpenDcbProperties properties, ObjectProvider<DataSource> primaryDataSource) {
         OpenDcbProperties.DataSourceProperties dataSourceProperties = properties.getDatasource();
@@ -91,7 +94,8 @@ public class OpenDcbPostgresAutoConfiguration {
     @ConditionalOnMissingBean(EventStorageEngine.class)
     public EventStorageEngine openDcbEventStorageEngine(
             @Qualifier("openDcbEventStoreDataSource") DataSource dataSource, OpenDcbProperties properties) {
-        return OpenDcbAxonPostgres.engine(dataSource, properties.isAutoCreateSchema());
+        return OpenDcbAxonPostgres.engine(
+                dataSource, properties.isAutoCreateSchema(), new JacksonConverter(), properties.getPollInterval());
     }
 
     private static DataSource requirePrimaryDataSource(ObjectProvider<DataSource> primaryDataSource, String message) {

@@ -15,23 +15,29 @@
  */
 package com.highkeen.opendcb.routing.axon.springboot;
 
+import com.highkeen.opendcb.integrations.axon.JdbcTransactionManager;
 import org.axonframework.conversion.jackson.JacksonConverter;
+import org.axonframework.messaging.core.unitofwork.transaction.TransactionManager;
 import org.axonframework.messaging.core.unitofwork.transaction.jdbc.JdbcTransactionalExecutorProvider;
 import org.axonframework.messaging.eventhandling.processing.streaming.token.store.TokenStore;
 import org.axonframework.messaging.eventhandling.processing.streaming.token.store.jdbc.GenericTokenTableFactory;
 import org.axonframework.messaging.eventhandling.processing.streaming.token.store.jdbc.JdbcTokenStore;
 import org.axonframework.messaging.eventhandling.processing.streaming.token.store.jdbc.JdbcTokenStoreConfiguration;
+import org.axonframework.messaging.eventhandling.processing.streaming.token.store.jdbc.PostgresTokenTableFactory;
+import org.axonframework.messaging.eventhandling.processing.streaming.token.store.jdbc.TokenTableFactory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.BeanFactory;
 import org.springframework.boot.autoconfigure.AutoConfiguration;
-import org.springframework.boot.autoconfigure.condition.ConditionalOnBean;
 import org.springframework.boot.autoconfigure.condition.ConditionalOnMissingBean;
 import org.springframework.boot.context.properties.EnableConfigurationProperties;
 import org.springframework.boot.jdbc.autoconfigure.DataSourceAutoConfiguration;
 import org.springframework.context.annotation.Bean;
+import org.springframework.context.annotation.Conditional;
 
 import javax.sql.DataSource;
+import java.sql.Connection;
+import java.sql.SQLException;
 
 /**
  * Wires Axon Framework 5's own free {@link JdbcTokenStore} against whichever {@link DataSource} the
@@ -54,10 +60,11 @@ import javax.sql.DataSource;
  * additional dependency.
  *
  * <p>The token table is created (when {@link OpenDcbRoutingProperties#isAutoCreateSchema()} is
- * {@code true}) via {@link GenericTokenTableFactory}, not a provider-specific factory such as
- * {@code PostgresTokenTableFactory} — the resolved {@link DataSource} may not even be the event
- * store's own database (see the fallback-to-primary-DataSource path below), so a factory
- * "compatible with most databases" is the safer default.
+ * {@code true}) via the factory matching the database actually connected to: {@link
+ * PostgresTokenTableFactory} for PostgreSQL, {@link GenericTokenTableFactory} for anything else.
+ *
+ * <p>The token store takes its connection from the transaction of the active processing context, which
+ * is why {@link OpenDcbTransactionManagerAutoConfiguration} accompanies this class.
  */
 @AutoConfiguration(
         after = DataSourceAutoConfiguration.class,
@@ -77,7 +84,7 @@ public class OpenDcbTokenStoreAutoConfiguration {
 
     @Bean
     @ConditionalOnMissingBean(TokenStore.class)
-    @ConditionalOnBean(DataSource.class)
+    @Conditional(OnAnyDataSourceCondition.class)
     public TokenStore openDcbTokenStore(BeanFactory beanFactory, OpenDcbRoutingProperties properties) {
         DataSource dataSource = resolveDataSource(beanFactory);
 
@@ -87,12 +94,41 @@ public class OpenDcbTokenStoreAutoConfiguration {
                 JdbcTokenStoreConfiguration.DEFAULT);
 
         if (properties.isAutoCreateSchema()) {
-            tokenStore.createSchema(GenericTokenTableFactory.INSTANCE);
+            tokenStore.createSchema(tokenTableFactory(dataSource));
         }
         return tokenStore;
     }
 
+    /**
+     * The token store runs on the connection of whatever {@link TransactionManager} is active, so its table must be in
+     * that same database. A transaction manager other than OpenDCB's own is Spring's, working on the application's
+     * {@link DataSource} rather than the event store's — which is also where the application's read models are.
+     */
     private static DataSource resolveDataSource(BeanFactory beanFactory) {
+        TransactionManager transactionManager = beanFactory.getBeanProvider(TransactionManager.class).getIfUnique();
+        if (transactionManager != null && !(transactionManager instanceof JdbcTransactionManager)) {
+            DataSource applicationDataSource = beanFactory.getBeanProvider(DataSource.class).getIfUnique();
+            if (applicationDataSource != null) {
+                log.info("Keeping event processor tokens in the application's DataSource, as that is what its "
+                        + "transaction manager works on.");
+                return applicationDataSource;
+            }
+        }
+        return resolveEventStoreDataSource(beanFactory);
+    }
+
+    /** PostgreSQL has no BLOB type, which is what the generic factory declares the token column as. */
+    private static TokenTableFactory tokenTableFactory(DataSource dataSource) {
+        try (Connection connection = dataSource.getConnection()) {
+            return "PostgreSQL".equals(connection.getMetaData().getDatabaseProductName())
+                    ? PostgresTokenTableFactory.INSTANCE
+                    : GenericTokenTableFactory.INSTANCE;
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to determine which database the token table is for", e);
+        }
+    }
+
+    static DataSource resolveEventStoreDataSource(BeanFactory beanFactory) {
         if (beanFactory.containsBean(EVENT_STORE_DATASOURCE_BEAN_NAME)) {
             log.info("Sharing the event store's DataSource ('{}' bean) for the Axon JdbcTokenStore.",
                     EVENT_STORE_DATASOURCE_BEAN_NAME);
