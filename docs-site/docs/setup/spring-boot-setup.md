@@ -6,7 +6,7 @@
 <dependency>
     <groupId>com.highkeen.opendcb</groupId>
     <artifactId>opendcb-axon-spring-boot-starter</artifactId>
-    <version>1.0.0-axon5.1</version>
+    <version>1.4.0-axon5.4</version>
 </dependency>
 ```
 
