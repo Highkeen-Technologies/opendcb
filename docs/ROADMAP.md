@@ -31,7 +31,8 @@ opendcb/
 ├── eventstore-core/
 │   Framework-agnostic. StoredEvent (record, with nested StoredTag) and
 │   EventStoreStorage (port: appendAtomically, readRange, maxPosition,
-│   minPosition, positionAtOrAfter, ConcurrentAppendConflictException).
+│   minPosition, positionAtOrAfter, ConcurrentAppendConflictException), plus
+│   TagFilter and two methods using it that have full-scan defaults.
 │   Zero dependency on Axon or any other framework — this is the layer
 │   meant to survive a framework change.
 │   Status: DONE — port defined and unit tested.
@@ -42,6 +43,8 @@ opendcb/
 │   PostgresEventStoreStorage — plain JDBC, no ORM. appendAtomically uses a
 │   transaction-scoped pg_advisory_xact_lock to serialize concurrent appends
 │   across JVMs, then conflict-checks the tail in-transaction before insert.
+│   Since 1.5.0, sourcing and conflict checks find events by tag through an
+│   index on event_tags instead of reading all events.
 │   Status: DONE — passes the full EventStoreStorageContractTest suite
 │   (@docs/TESTING.md) against a real PostgreSQL 16 Testcontainers instance,
 │   including the concurrent cross-JVM conflict test (two EventStoreStorage

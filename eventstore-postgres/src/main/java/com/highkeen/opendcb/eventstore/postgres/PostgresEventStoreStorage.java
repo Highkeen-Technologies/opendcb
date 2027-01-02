@@ -21,6 +21,7 @@ import com.fasterxml.jackson.databind.ObjectMapper;
 import com.highkeen.opendcb.eventstore.core.EventStoreStorage;
 import com.highkeen.opendcb.eventstore.core.StoredEvent;
 import com.highkeen.opendcb.eventstore.core.StoredEvent.StoredTag;
+import com.highkeen.opendcb.eventstore.core.TagFilter;
 
 import javax.sql.DataSource;
 import java.sql.Array;
@@ -33,6 +34,7 @@ import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Collection;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -61,6 +63,10 @@ public class PostgresEventStoreStorage implements EventStoreStorage {
      * actually serialize against each other.
      */
     private static final long APPEND_LOCK_KEY = 8_872_034_927_412L;
+
+    private static final String SELECT_EVENTS =
+            "SELECT position, event_id, message_type, payload_class, payload_json, metadata_json, occurred_at "
+                    + "FROM events ";
 
     private final DataSource dataSource;
     private final ObjectMapper objectMapper;
@@ -94,6 +100,9 @@ public class PostgresEventStoreStorage implements EventStoreStorage {
                     """);
             statement.execute(
                     "CREATE INDEX IF NOT EXISTS idx_event_tags_key_value ON event_tags (tag_key, tag_value)");
+            // Makes idx_event_tags_key_value redundant; dropping that one is left to the application.
+            statement.execute("CREATE INDEX IF NOT EXISTS idx_event_tags_key_value_position "
+                    + "ON event_tags (tag_key, tag_value, position)");
             statement.execute("CREATE INDEX IF NOT EXISTS idx_event_tags_position ON event_tags (position)");
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to ensure eventstore-postgres schema.", e);
@@ -106,6 +115,24 @@ public class PostgresEventStoreStorage implements EventStoreStorage {
             long conflictCheckFromPositionExclusive,
             Predicate<StoredEvent> conflictsIfMatched)
             throws ConcurrentAppendConflictException {
+        return append(events, conflictsIfMatched, connection ->
+                readEvents(connection, conflictCheckFromPositionExclusive, null, Integer.MAX_VALUE));
+    }
+
+    @Override
+    public long appendAtomically(
+            List<StoredEvent> events,
+            long conflictCheckFromPositionExclusive,
+            Predicate<StoredEvent> conflictsIfMatched,
+            Set<TagFilter> conflictsHaveAnyOf)
+            throws ConcurrentAppendConflictException {
+        requireFilters(conflictsHaveAnyOf);
+        return append(events, conflictsIfMatched, connection ->
+                readEventsByTags(connection, conflictCheckFromPositionExclusive, null, conflictsHaveAnyOf));
+    }
+
+    private long append(
+            List<StoredEvent> events, Predicate<StoredEvent> conflictsIfMatched, CandidateReader conflictCandidates) {
         if (events.isEmpty()) {
             throw new IllegalArgumentException("events must not be empty");
         }
@@ -113,9 +140,7 @@ public class PostgresEventStoreStorage implements EventStoreStorage {
             connection.setAutoCommit(false);
             try {
                 takeAdvisoryLock(connection);
-                List<StoredEvent> tail =
-                        readEvents(connection, conflictCheckFromPositionExclusive, null, Integer.MAX_VALUE);
-                for (StoredEvent candidate : tail) {
+                for (StoredEvent candidate : conflictCandidates.read(connection)) {
                     if (conflictsIfMatched.test(candidate)) {
                         connection.rollback();
                         throw new ConcurrentAppendConflictException(
@@ -147,6 +172,18 @@ public class PostgresEventStoreStorage implements EventStoreStorage {
             return readEvents(connection, fromPositionExclusive, toPositionInclusiveOrNull, maxBatchSize);
         } catch (SQLException e) {
             throw new IllegalStateException("Failed to read event range.", e);
+        }
+    }
+
+    /** {@inheritDoc} This implementation returns only events that a filter selects. */
+    @Override
+    public List<StoredEvent> readByTags(
+            long fromPositionExclusive, Long toPositionInclusiveOrNull, Set<TagFilter> anyOf) {
+        requireFilters(anyOf);
+        try (Connection connection = dataSource.getConnection()) {
+            return readEventsByTags(connection, fromPositionExclusive, toPositionInclusiveOrNull, anyOf);
+        } catch (SQLException e) {
+            throw new IllegalStateException("Failed to read events by tags.", e);
         }
     }
 
@@ -217,22 +254,75 @@ public class PostgresEventStoreStorage implements EventStoreStorage {
     private List<StoredEvent> readEvents(
             Connection connection, long fromPositionExclusive, Long toPositionInclusiveOrNull, int maxBatchSize)
             throws SQLException {
-        StringBuilder sql = new StringBuilder(
-                "SELECT position, event_id, message_type, payload_class, payload_json, metadata_json, "
-                        + "occurred_at FROM events WHERE position > ?");
+        StringBuilder sql = new StringBuilder(SELECT_EVENTS).append("WHERE position > ?");
+        List<Object> parameters = new ArrayList<>();
+        parameters.add(fromPositionExclusive);
         if (toPositionInclusiveOrNull != null) {
             sql.append(" AND position <= ?");
+            parameters.add(toPositionInclusiveOrNull);
         }
         sql.append(" ORDER BY position LIMIT ?");
+        parameters.add(maxBatchSize);
+        return queryEvents(connection, sql.toString(), parameters);
+    }
 
+    /**
+     * The alternatives are combined with {@code UNION} in a single subquery, not with {@code OR} between
+     * several: for the latter PostgreSQL reads every event in the range and filters them one by one.
+     */
+    private List<StoredEvent> readEventsByTags(
+            Connection connection, long fromPositionExclusive, Long toPositionInclusiveOrNull, Set<TagFilter> anyOf)
+            throws SQLException {
+        StringBuilder sql = new StringBuilder(SELECT_EVENTS).append("WHERE position IN (");
+        List<Object> parameters = new ArrayList<>();
+        String separator = "";
+        for (TagFilter filter : anyOf) {
+            sql.append(separator);
+            separator = " UNION ";
+            appendPositionsQuery(sql, parameters, filter, fromPositionExclusive, toPositionInclusiveOrNull);
+        }
+        sql.append(") ORDER BY position");
+        return queryEvents(connection, sql.toString(), parameters);
+    }
+
+    private static void appendPositionsQuery(
+            StringBuilder sql,
+            List<Object> parameters,
+            TagFilter filter,
+            long fromPositionExclusive,
+            Long toPositionInclusiveOrNull) {
+        Iterator<StoredTag> tags = filter.allOf().iterator();
+        StoredTag firstTag = tags.next();
+        sql.append("SELECT t.position FROM event_tags t WHERE t.tag_key = ? AND t.tag_value = ? AND t.position > ?");
+        parameters.add(firstTag.key());
+        parameters.add(firstTag.value());
+        parameters.add(fromPositionExclusive);
+        if (toPositionInclusiveOrNull != null) {
+            sql.append(" AND t.position <= ?");
+            parameters.add(toPositionInclusiveOrNull);
+        }
+        while (tags.hasNext()) {
+            StoredTag tag = tags.next();
+            sql.append(" AND EXISTS (SELECT 1 FROM event_tags o "
+                    + "WHERE o.position = t.position AND o.tag_key = ? AND o.tag_value = ?)");
+            parameters.add(tag.key());
+            parameters.add(tag.value());
+        }
+    }
+
+    private static void requireFilters(Set<TagFilter> filters) {
+        if (filters.isEmpty()) {
+            throw new IllegalArgumentException("at least one tag filter is required");
+        }
+    }
+
+    private List<StoredEvent> queryEvents(Connection connection, String sql, List<Object> parameters)
+            throws SQLException {
         Map<Long, EventRow> rowsByPosition = new LinkedHashMap<>();
-        try (PreparedStatement statement = connection.prepareStatement(sql.toString())) {
-            int index = 1;
-            statement.setLong(index++, fromPositionExclusive);
-            if (toPositionInclusiveOrNull != null) {
-                statement.setLong(index++, toPositionInclusiveOrNull);
+        try (PreparedStatement statement = connection.prepareStatement(sql)) {
+            for (int i = 0; i < parameters.size(); i++) {
+                statement.setObject(i + 1, parameters.get(i));
             }
-            statement.setInt(index, maxBatchSize);
             try (ResultSet resultSet = statement.executeQuery()) {
                 while (resultSet.next()) {
                     long position = resultSet.getLong("position");
@@ -312,6 +402,12 @@ public class PostgresEventStoreStorage implements EventStoreStorage {
         } catch (JsonProcessingException e) {
             throw new IllegalStateException("Failed to deserialize event metadata from JSON.", e);
         }
+    }
+
+    /** Reads the events that could conflict with an append, on the connection holding the append lock. */
+    @FunctionalInterface
+    private interface CandidateReader {
+        List<StoredEvent> read(Connection connection) throws SQLException;
     }
 
     /** Raw column data for one {@code events} row, before its tags have been attached. */

@@ -18,6 +18,7 @@ package com.highkeen.opendcb.eventstore.core;
 import java.time.Instant;
 import java.util.List;
 import java.util.Optional;
+import java.util.Set;
 import java.util.function.Predicate;
 
 /**
@@ -43,11 +44,49 @@ public interface EventStoreStorage {
             throws ConcurrentAppendConflictException;
 
     /**
+     * Like {@link #appendAtomically(List, long, Predicate)}, for a caller that knows which tags a
+     * conflicting event must have: an event not selected by any of {@code conflictsHaveAnyOf} is no
+     * conflict, so a provider does not need to read it. {@code conflictsIfMatched} still decides about
+     * the events that are selected.
+     *
+     * <p>This default ignores the filters and tests every event. A provider that overrides it must keep
+     * the guarantees of {@link #appendAtomically(List, long, Predicate)}.
+     *
+     * @param conflictsHaveAnyOf at least one filter; every event matching {@code conflictsIfMatched}
+     *                           must be selected by one of them
+     * @return the position of the last appended event
+     */
+    default long appendAtomically(
+            List<StoredEvent> events,
+            long conflictCheckFromPositionExclusive,
+            Predicate<StoredEvent> conflictsIfMatched,
+            Set<TagFilter> conflictsHaveAnyOf)
+            throws ConcurrentAppendConflictException {
+        return appendAtomically(events, conflictCheckFromPositionExclusive, conflictsIfMatched);
+    }
+
+    /**
      * Reads events in position order, starting after {@code fromPositionExclusive}
      * up to and including {@code toPositionInclusiveOrNull} (or unbounded if
      * {@code null}), returning at most {@code maxBatchSize} events.
      */
     List<StoredEvent> readRange(long fromPositionExclusive, Long toPositionInclusiveOrNull, int maxBatchSize);
+
+    /**
+     * Reads the events selected by at least one of {@code anyOf}, each once and in position order,
+     * starting after {@code fromPositionExclusive} up to and including
+     * {@code toPositionInclusiveOrNull} (or unbounded if {@code null}).
+     *
+     * <p>The result may also contain events that no filter selects, so callers must check what they get.
+     * This default relies on that: it returns the whole range. Providers should override it with a query
+     * that uses an index on the tags.
+     *
+     * @param anyOf at least one filter
+     */
+    default List<StoredEvent> readByTags(
+            long fromPositionExclusive, Long toPositionInclusiveOrNull, Set<TagFilter> anyOf) {
+        return readRange(fromPositionExclusive, toPositionInclusiveOrNull, Integer.MAX_VALUE);
+    }
 
     /** The highest position currently stored. */
     long maxPosition();

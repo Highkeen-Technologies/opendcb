@@ -35,7 +35,7 @@ an `EventStorageEngine`.
 `maxPosition`, `minPosition`, `positionAtOrAfter`), all in plain Java, no
 Axon type anywhere in the signature (see [What is
 DCB](what-is-dcb.md) for what `appendAtomically`'s conflict check actually
-does). This port is what makes the storage layer swappable: a second storage
+does), plus two with defaults for finding events by tag. This port is what makes the storage layer swappable: a second storage
 provider can implement the same five methods without
 `integrations/eventstore-axon` changing at all.
 

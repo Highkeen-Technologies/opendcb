@@ -18,6 +18,7 @@ package com.highkeen.opendcb.integrations.axon;
 import com.highkeen.opendcb.eventstore.core.EventStoreStorage;
 import com.highkeen.opendcb.eventstore.core.StoredEvent;
 import com.highkeen.opendcb.eventstore.core.StoredEvent.StoredTag;
+import com.highkeen.opendcb.eventstore.core.TagFilter;
 import org.axonframework.common.infra.ComponentDescriptor;
 import org.axonframework.conversion.ConversionException;
 import org.axonframework.conversion.Converter;
@@ -42,6 +43,7 @@ import org.axonframework.messaging.eventhandling.EventMessage;
 import org.axonframework.messaging.eventhandling.GenericEventMessage;
 import org.axonframework.messaging.eventhandling.processing.streaming.token.GlobalSequenceTrackingToken;
 import org.axonframework.messaging.eventhandling.processing.streaming.token.TrackingToken;
+import org.axonframework.messaging.eventstreaming.EventCriterion;
 import org.axonframework.messaging.eventstreaming.EventsCondition;
 import org.axonframework.messaging.eventstreaming.StreamingCondition;
 import org.axonframework.messaging.eventstreaming.Tag;
@@ -53,12 +55,14 @@ import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.List;
 import java.util.Objects;
 import java.util.Optional;
 import java.util.Set;
 import java.util.concurrent.CompletableFuture;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.Predicate;
 import java.util.stream.Collectors;
 
 /**
@@ -91,6 +95,14 @@ import java.util.stream.Collectors;
  * EventStoreStorage} providers are expected to hand out strictly increasing positions — so no
  * translation is required for this to be internally consistent.
  *
+ * <h2>Sourcing and conflict checks: reading by tag</h2>
+ *
+ * <p>The tags in a condition's criteria are handed to the storage as {@link TagFilter}s, so that it can
+ * look up the events instead of reading them all. Event types are not: they only decide which of the
+ * events found are used. Criteria with an alternative that names no tags, such as one naming only event
+ * types, still make the storage read every event in the range. So does {@link
+ * #stream(StreamingCondition)}, always.
+ *
  * <h2>Streaming: how consumers learn about new events</h2>
  *
  * <p>{@link #stream(StreamingCondition)} returns a {@link MessageStream} that queries {@link
@@ -105,6 +117,9 @@ import java.util.stream.Collectors;
  * contract allows this.
  */
 public class AbstractDcbEventStorageEngine implements EventStorageEngine {
+
+    /** A type no event has; see {@link #tagFilters}. */
+    private static final QualifiedName UNKNOWN_TYPE = new QualifiedName("com.highkeen.opendcb.UnknownType");
 
     private static final int SOURCING_BATCH_SIZE = Integer.MAX_VALUE;
     private static final int STREAMING_BATCH_SIZE = 256;
@@ -154,10 +169,12 @@ public class AbstractDcbEventStorageEngine implements EventStorageEngine {
                     return CompletableFuture.completedFuture(null);
                 }
                 try {
-                    long lastAppendedPosition = storage.appendAtomically(
-                            toAppend,
-                            conflictCheckFromPositionExclusive,
-                            storedEvent -> matches(storedEvent, condition));
+                    Predicate<StoredEvent> conflicts = storedEvent -> matches(storedEvent, condition);
+                    Set<TagFilter> tagFilters = tagFilters(condition);
+                    long lastAppendedPosition = tagFilters.isEmpty()
+                            ? storage.appendAtomically(toAppend, conflictCheckFromPositionExclusive, conflicts)
+                            : storage.appendAtomically(
+                                    toAppend, conflictCheckFromPositionExclusive, conflicts, tagFilters);
                     appendNotifier.appended(lastAppendedPosition);
                     return CompletableFuture.completedFuture(lastAppendedPosition);
                 } catch (EventStoreStorage.ConcurrentAppendConflictException e) {
@@ -196,7 +213,7 @@ public class AbstractDcbEventStorageEngine implements EventStorageEngine {
 
         List<StoredEvent> matched = startPositionExclusive >= endPositionInclusive
                 ? List.of()
-                : storage.readRange(startPositionExclusive, endPositionInclusive, SOURCING_BATCH_SIZE)
+                : readCandidates(startPositionExclusive, endPositionInclusive, condition)
                         .stream()
                         .filter(storedEvent -> matches(storedEvent, condition))
                         .toList();
@@ -240,6 +257,36 @@ public class AbstractDcbEventStorageEngine implements EventStorageEngine {
     @Override
     public void describeTo(ComponentDescriptor descriptor) {
         descriptor.describeProperty("storage", storage.getClass().getName());
+    }
+
+    private List<StoredEvent> readCandidates(long fromPositionExclusive, long toPositionInclusive,
+                                             EventsCondition condition) {
+        Set<TagFilter> tagFilters = tagFilters(condition);
+        return tagFilters.isEmpty()
+                ? storage.readRange(fromPositionExclusive, toPositionInclusive, SOURCING_BATCH_SIZE)
+                : storage.readByTags(fromPositionExclusive, toPositionInclusive, tagFilters);
+    }
+
+    /**
+     * Returns filters that select at least every event matching the condition, or an empty set if tags alone
+     * cannot do that.
+     */
+    private static Set<TagFilter> tagFilters(EventsCondition condition) {
+        // flatten() leaves out alternatives that match every event, as in either(havingAnyTag(), ...), so
+        // they have to be detected by asking for an event that nothing else would match.
+        if (condition.matches(UNKNOWN_TYPE, Set.of())) {
+            return Set.of();
+        }
+        Set<TagFilter> filters = new HashSet<>();
+        for (EventCriterion criterion : condition.criteria().flatten()) {
+            if (criterion.tags().isEmpty()) {
+                return Set.of();
+            }
+            filters.add(new TagFilter(criterion.tags().stream()
+                    .map(tag -> new StoredTag(tag.key(), tag.value()))
+                    .collect(Collectors.toUnmodifiableSet())));
+        }
+        return filters;
     }
 
     private static boolean matches(StoredEvent storedEvent, EventsCondition condition) {

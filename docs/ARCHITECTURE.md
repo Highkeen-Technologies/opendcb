@@ -80,13 +80,18 @@ must never depend on a specific provider — it only knows `EventStoreStorage`.
 
 ## eventstore-core: the pattern every provider follows
 
-Two things live here, and nothing else:
+Three things live here, and nothing else:
 
 - `StoredEvent` — a plain DTO (position, payload, tags, metadata, timestamp).
   No framework type anywhere in its signature.
+- `TagFilter` — a set of tags an event must have. Lets a caller say which
+  events it is after in terms a database can look up, which a `Predicate`
+  cannot.
 - `EventStoreStorage` — the port a provider implements. Five methods:
   `appendAtomically`, `readRange`, `maxPosition`, `minPosition`,
-  `positionAtOrAfter`. The conflict predicate passed into `appendAtomically`
+  `positionAtOrAfter`. Two more have defaults that read the whole range, and
+  are there to be overridden with an indexed query: `readByTags`, and an
+  `appendAtomically` overload taking `TagFilter`s. The conflict predicate passed into `appendAtomically`
   is `java.util.function.Predicate<StoredEvent>` — plain Java, not an Axon type.
 
 ## integrations/eventstore-axon: where Axon coupling lives
@@ -103,6 +108,12 @@ A second framework showing up in the market means adding
 `integrations/eventstore-<framework>` alongside this one, implementing that
 framework's own storage SPI the same way. `eventstore-postgres` (and any
 other provider) needs zero changes to support it.
+
+When sourcing and when checking for conflicts, the adapter passes the tags in
+the criteria to the storage, and applies the complete criteria (event types
+included) to what comes back. If an alternative names no tags it asks for the
+whole range instead. `EventCriteria.flatten()` alone does not reveal that:
+it silently leaves out alternatives that match every event.
 
 Two more things live here because they need Axon but no specific provider:
 

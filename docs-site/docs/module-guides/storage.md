@@ -17,7 +17,10 @@ relates to more than one thing (an order, a customer, a warehouse).
 
 `EventStoreStorage` is the interface every database backing OpenDCB must
 implement: append events, read a range of events, and three methods for
-finding positions (`minPosition`, `maxPosition`, `positionAtOrAfter`).
+finding positions (`minPosition`, `maxPosition`, `positionAtOrAfter`). Two
+more, for reading and checking conflicts by tag, have a default that works
+with any database but reads every event; a provider overrides them to use an
+index.
 Nothing in this interface mentions Axon or any other framework — it's
 plain Java. This is also why adding a new database doesn't require
 touching anything above the storage layer: as long as it implements this
@@ -54,6 +57,16 @@ committing.
 `eventstore-postgres` stores events in two tables — `events` (one row per
 event) and `event_tags` (one row per tag). See
 [Database Setup](../setup/database-setup.md) for the exact columns.
+
+### How long does loading an entity take?
+
+It depends on how many events that entity has, not on how many are stored in
+total: its events are looked up by their tags, through an index. The same goes
+for the conflict check on append.
+
+The exception is a criteria (or one alternative of an `either(...)`) that names
+no tags, for example only event types. PostgreSQL then has to return every
+event, so give the criteria of an entity at least one tag.
 
 ### What happens when two application instances write at the same time?
 
