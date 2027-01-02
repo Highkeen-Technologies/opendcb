@@ -22,7 +22,7 @@ docker run --name opendcb-sample-postgres \
 <dependency>
     <groupId>com.highkeen.opendcb</groupId>
     <artifactId>bootstrap-axon-postgres</artifactId>
-    <version>1.4.0-axon5.4</version>
+    <version>1.5.0-axon5.4</version>
 </dependency>
 ```
 
