@@ -240,10 +240,11 @@ jobs:
       # version despite the "SNAPSHOT" text appearing in it. So the Axon-tied
       # group's next-dev version is "${NEXT_PATCH}-${AXON_VERSION_QUALIFIER}-SNAPSHOT",
       # never "${NEXT_PATCH}-SNAPSHOT-${AXON_VERSION_QUALIFIER}".
-      - name: Bump committed local-dev-default versions to next-patch-SNAPSHOT
+      - name: Bump local-dev-default versions to next-patch-SNAPSHOT and update install snippets
         if: success()
         env:
           RELEASED_VERSION: ${{ steps.version.outputs.opendcb_version }}
+          RELEASED_AXON_VERSION: ${{ steps.version.outputs.opendcb_axon_version }}
           APP_TOKEN: ${{ steps.app-token.outputs.token }}
         run: |
           set -euo pipefail
@@ -280,8 +281,26 @@ jobs:
             sed -i "/<parent>/,/<\/parent>/ s/<version>[^<]*<\/version>/<version>${NEW_VERSION}<\/version>/" "$module_pom"
           done
 
-          if git diff --quiet -- pom.xml "${MODULE_POMS[@]}"; then
-            echo "pom.xml on main already reflects ${NEW_VERSION} — nothing to commit."
+          # Point the install snippets in the README and docs site at the version
+          # just released. Only <version> elements inside a com.highkeen.opendcb
+          # dependency are touched; an existing "-axon" qualifier tells which of
+          # the two version lines a snippet is on. Pre-releases are skipped, as
+          # the docs should keep recommending the latest stable version.
+          #
+          # This lands before a human clicks "Publish" on central.sonatype.com,
+          # so the docs name a version that cannot be downloaded until then. If
+          # the deployment is dropped instead, revert this commit's docs changes.
+          mapfile -t DOC_FILES < <(git ls-files -- README.md 'docs-site/docs/*.md')
+          if [[ "$RELEASED_VERSION" != *-* ]]; then
+            sed -i -E "/<groupId>com\.highkeen\.opendcb<\/groupId>/,/<\/dependency>/ {
+              s/<version>[0-9][^<]*-axon[^<]*<\/version>/<version>${RELEASED_AXON_VERSION}<\/version>/
+              t
+              s/<version>[0-9][^<]*<\/version>/<version>${RELEASED_VERSION}<\/version>/
+            }" "${DOC_FILES[@]}"
+          fi
+
+          if git diff --quiet -- pom.xml "${MODULE_POMS[@]}" "${DOC_FILES[@]}"; then
+            echo "main already reflects ${NEW_VERSION} — nothing to commit."
             exit 0
           fi
 
@@ -295,7 +314,7 @@ jobs:
           # affect push authorization.
           git config user.name "opendcb-release-bot[bot]"
           git config user.email "318557238+opendcb-release-bot[bot]@users.noreply.github.com"
-          git add pom.xml "${MODULE_POMS[@]}"
+          git add pom.xml "${MODULE_POMS[@]}" "${DOC_FILES[@]}"
           git commit -m "Bump committed local-dev-default versions to ${NEW_VERSION} after releasing ${RELEASED_VERSION}"
           git remote set-url origin "https://x-access-token:${APP_TOKEN}@github.com/${{ github.repository }}.git"
           git push origin main
