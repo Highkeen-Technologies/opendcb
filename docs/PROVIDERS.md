@@ -44,7 +44,13 @@ module, not here. See @docs/ARCHITECTURE.md.
 5. **Read path**: `readRange`, `maxPosition`, `minPosition`,
    `positionAtOrAfter` — straightforward range queries. No framework types
    involved, ever.
-6. **Contract tests**: implement the shared suite from @docs/TESTING.md
+6. **Reading by tag**: override `readByTags` and the `appendAtomically`
+   overload taking `TagFilter`s with queries that use an index on the tags.
+   The defaults are correct, but read every event each time an entity is
+   loaded. Look at the query plan with several filters too: PostgreSQL reads
+   the whole table for `IN (...) OR IN (...)`, but not for a `UNION` inside
+   one `IN`.
+7. **Contract tests**: implement the shared suite from @docs/TESTING.md
    before considering the provider done.
 
 ## What NOT to do
@@ -55,7 +61,5 @@ module, not here. See @docs/ARCHITECTURE.md.
   `integrations/eventstore-<framework>` module. If a provider seems to need
   one, the port (`EventStoreStorage`) is missing something — raise it as an
   `eventstore-core` change, don't route around it.
-- Do not optimize tag filtering into provider-specific queries as a first
-  pass. Full-scan-plus-in-memory-predicate (as Postgres does today) is
-  correct and simple; query-level tag filtering is a valid later
-  optimization once correctness is proven, not a prerequisite.
+- Do not start with step 6. Get the provider through the contract suite on the
+  defaults first, so that a wrong tag query shows up as such.

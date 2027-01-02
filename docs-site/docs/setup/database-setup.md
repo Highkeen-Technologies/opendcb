@@ -31,6 +31,19 @@ database named `opendcb` ready to use.
   example, an order ID or a customer ID — without needing a fixed schema
   per event type.
 
+Both tables have indexes, most importantly this one, which is what makes
+loading an entity fast:
+
+```sql
+CREATE INDEX IF NOT EXISTS idx_event_tags_key_value_position
+    ON event_tags (tag_key, tag_value, position);
+```
+
+It was added in 1.5.0. If you manage the schema yourself and are coming from
+an earlier version, see the
+[changelog](https://github.com/Highkeen-Technologies/opendcb/blob/main/CHANGELOG.md)
+for how to add it.
+
 You don't need to create these tables by hand for local development —
 see the next section.
 
@@ -49,7 +62,7 @@ This is convenient for local development and getting started quickly. In
 production, many teams prefer to manage schema changes through a dedicated
 migration tool (like Flyway or Liquibase) instead of letting the
 application create tables on startup — set `autoCreateSchema` to `false` in
-that case, and apply the same `CREATE TABLE` statements
+that case, and apply the same `CREATE TABLE` and `CREATE INDEX` statements
 `PostgresEventStoreStorage` uses through your migration tool instead.
 
 ## What's next

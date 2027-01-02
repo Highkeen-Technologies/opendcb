@@ -24,6 +24,10 @@ The suite must cover, at minimum:
 - **Position semantics**: `firstToken`/`minPosition`, `latestToken`/
   `maxPosition`, and `positionAtOrAfter` return correct values on an empty
   store, a single-event store, and a multi-event store.
+- **Reading and conflict checks by tag**: `readByTags` and the
+  `appendAtomically` overload taking `TagFilter`s miss no selected event,
+  return each once and in order, and reject exactly the appends the predicate
+  says conflict.
 - **Ordering under concurrent, non-conflicting appends**: events from
   different logical streams (non-overlapping tags) interleave correctly by
   position — no store may silently reorder them.

@@ -23,6 +23,7 @@ import com.highkeen.opendcb.eventstore.core.EventStoreStorage.ConcurrentAppendCo
 import com.highkeen.opendcb.eventstore.core.StoredEvent.StoredTag;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 import java.util.Map;
 import java.util.Optional;
@@ -153,6 +154,82 @@ public abstract class EventStoreStorageContractTest {
                 return false;
             }
         };
+    }
+
+    @Test
+    void readByTagsFindsEveryEventSelectedByAnyFilterOnceAndInOrder() {
+        EventStoreStorage storage = storage();
+        StoredTag order = new StoredTag("orderId", "O-1");
+        StoredTag customer = new StoredTag("customerId", "C-1");
+        StoredTag other = new StoredTag("orderId", "O-2");
+        Instant at = Instant.parse("2026-01-01T00:00:00Z");
+        storage.appendAtomically(
+                List.of(
+                        newEvent("evt-1", Set.of(order), Map.of(), at),
+                        newEvent("evt-2", Set.of(customer), Map.of(), at),
+                        newEvent("evt-3", Set.of(order, customer), Map.of("traceId", "t-3"), at),
+                        newEvent("evt-4", Set.of(other), Map.of(), at),
+                        newEvent("evt-5", Set.of(), Map.of(), at)),
+                storage.maxPosition(),
+                event -> false);
+        long first = storage.minPosition();
+
+        assertEquals(List.of("evt-1", "evt-3"), selectedIds(storage, 0L, null, new TagFilter(Set.of(order))));
+        assertEquals(List.of("evt-3"), selectedIds(storage, 0L, null, new TagFilter(Set.of(order, customer))));
+        assertEquals(
+                List.of("evt-1", "evt-2", "evt-3"),
+                selectedIds(storage, 0L, null, new TagFilter(Set.of(order)), new TagFilter(Set.of(customer))));
+        assertEquals(
+                List.of("evt-3", "evt-4"),
+                selectedIds(storage, first, null, new TagFilter(Set.of(order)), new TagFilter(Set.of(other))));
+        assertEquals(
+                List.of("evt-1"),
+                selectedIds(storage, 0L, first + 1, new TagFilter(Set.of(order)), new TagFilter(Set.of(other))));
+        assertEquals(
+                List.of(),
+                selectedIds(storage, 0L, null, new TagFilter(Set.of(new StoredTag("customerId", "O-1")))));
+
+        StoredEvent both = storage.readByTags(0L, null, Set.of(new TagFilter(Set.of(order, customer)))).stream()
+                .filter(event -> event.eventId().equals("evt-3"))
+                .findFirst()
+                .orElseThrow();
+        assertEquals(Set.of(order, customer), both.tags(), "all tags are returned, not only those asked for");
+        assertEquals(Map.of("traceId", "t-3"), both.metadata());
+    }
+
+    /** What a caller is left with after the check that {@link EventStoreStorage#readByTags} asks of it. */
+    private static List<String> selectedIds(EventStoreStorage storage, long from, Long to, TagFilter... anyOf) {
+        List<StoredEvent> events = storage.readByTags(from, to, Set.of(anyOf));
+        assertStrictlyIncreasing(events.stream().map(StoredEvent::position).toList());
+        return events.stream()
+                .filter(event -> Arrays.stream(anyOf).anyMatch(filter -> event.tags().containsAll(filter.allOf())))
+                .map(StoredEvent::eventId)
+                .toList();
+    }
+
+    @Test
+    void appendWithTagFiltersRejectsOnlyRealConflictsAfterTheGivenPosition() {
+        EventStoreStorage storage = storage();
+        StoredTag tag = new StoredTag("orderId", "O-1");
+        Set<TagFilter> filters = Set.of(
+                new TagFilter(Set.of(tag)), new TagFilter(Set.of(new StoredTag("orderId", "O-2"))));
+        Instant at = Instant.parse("2026-01-01T00:00:00Z");
+        long position = storage.appendAtomically(
+                List.of(newEvent("evt-1", Set.of(tag), Map.of(), at)), 0L, event -> true, filters);
+
+        StoredEvent next = newEvent("evt-2", Set.of(tag), Map.of(), at);
+        assertThrows(
+                ConcurrentAppendConflictException.class,
+                () -> storage.appendAtomically(List.of(next), 0L, event -> event.tags().contains(tag), filters));
+        assertEquals(position, storage.maxPosition(), "a rejected append must not write anything");
+
+        storage.appendAtomically(List.of(next), 0L, event -> false, filters);
+        storage.appendAtomically(
+                List.of(newEvent("evt-3", Set.of(tag), Map.of(), at)),
+                storage.maxPosition(),
+                event -> event.tags().contains(tag),
+                filters);
+        assertEquals(3, storage.readRange(0L, null, 100).size());
     }
 
     @Test
